@@ -1,22 +1,32 @@
 """REST routes. Thin layer: parse input, call app.services, map domain errors to HTTP."""
 
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app import services
+from app.clock import get_now
 from app.db import get_session
 from app.enums import JobStatus, Urgency
+from app.scheduling import in_service_area
 from app.schemas import (
+    BookingRequest,
     CustomerCreate,
     CustomerOut,
     CustomerUpdate,
     JobCreate,
     JobOut,
     JobStatusUpdate,
+    ServiceAreaOut,
+    WindowOut,
 )
-from app.validators import normalize_phone
+from app.validators import normalize_phone, normalize_zip
 
 router = APIRouter()
+
+
+_DOMAIN_ERRORS = (services.NotFound, services.Conflict, services.InvalidRequest)
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -24,7 +34,21 @@ def _http(exc: Exception) -> HTTPException:
         return HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
     if isinstance(exc, services.Conflict):
         return HTTPException(status.HTTP_409_CONFLICT, str(exc))
+    if isinstance(exc, services.InvalidRequest):
+        return HTTPException(422, str(exc))
     raise exc
+
+
+# ---- service area -------------------------------------------------------------
+
+
+@router.get("/service-area/{zip_code}", response_model=ServiceAreaOut, tags=["scheduling"])
+def check_service_area(zip_code: str):
+    try:
+        zip_code = normalize_zip(zip_code)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return ServiceAreaOut(zip_code=zip_code, served=in_service_area(zip_code))
 
 
 # ---- customers ----------------------------------------------------------------
@@ -90,7 +114,31 @@ def delete_customer(customer_id: str, db: Session = Depends(get_session)):
 def create_job(body: JobCreate, db: Session = Depends(get_session)):
     try:
         return services.create_job(db, body)
-    except services.NotFound as exc:
+    except _DOMAIN_ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/jobs/{job_id}/windows", response_model=list[WindowOut], tags=["scheduling"])
+def available_windows(
+    job_id: str, db: Session = Depends(get_session), now: datetime = Depends(get_now)
+):
+    """Arrival windows this job can be booked into, given its urgency and current capacity."""
+    try:
+        return [WindowOut.of(w) for w in services.available_windows(db, job_id, now)]
+    except _DOMAIN_ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/jobs/{job_id}/book", response_model=JobOut, tags=["scheduling"])
+def book_window(
+    job_id: str,
+    body: BookingRequest,
+    db: Session = Depends(get_session),
+    now: datetime = Depends(get_now),
+):
+    try:
+        return services.book_window(db, job_id, body.date, body.start_hour, now)
+    except _DOMAIN_ERRORS as exc:
         raise _http(exc) from exc
 
 

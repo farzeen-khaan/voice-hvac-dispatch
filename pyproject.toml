@@ -17,3 +17,7 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 # FastAPI's Depends() in argument defaults is the framework's intended pattern
 # SIM905: a split string reads better than a 51-item list literal for US_STATES
 ignore = ["B008", "SIM905"]
+
+[tool.ruff.lint.per-file-ignores]
+# Request bodies in tests read better on one line
+"tests/*" = ["E501"]

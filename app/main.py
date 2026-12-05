@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from app.api import router
 from app.db import Base, engine
+from app.voice import router as voice_router
 
 
 @asynccontextmanager
@@ -24,6 +25,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(router)
+app.include_router(voice_router)
 
 
 @app.get("/health", tags=["meta"])

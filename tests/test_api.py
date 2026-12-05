@@ -121,7 +121,7 @@ def test_filter_jobs_by_urgency(client, customer):
 
 def test_job_status_follows_allowed_transitions(client, customer):
     job_id = _job(client, customer["id"]).json()["id"]
-    for step in ["scheduled", "dispatched", "completed"]:
+    for step in ["dispatched", "completed"]:
         r = client.patch(f"/jobs/{job_id}/status", json={"status": step})
         assert r.status_code == 200, r.text
         assert r.json()["status"] == step
@@ -131,6 +131,9 @@ def test_illegal_status_transition_is_conflict(client, customer):
     job_id = _job(client, customer["id"]).json()["id"]
     r = client.patch(f"/jobs/{job_id}/status", json={"status": "completed"})
     assert r.status_code == 409
-    client.patch(f"/jobs/{job_id}/status", json={"status": "cancelled"})
+    # "scheduled" is only reachable by booking a window, never set by hand
     r = client.patch(f"/jobs/{job_id}/status", json={"status": "scheduled"})
+    assert r.status_code == 409
+    client.patch(f"/jobs/{job_id}/status", json={"status": "cancelled"})
+    r = client.patch(f"/jobs/{job_id}/status", json={"status": "dispatched"})
     assert r.status_code == 409

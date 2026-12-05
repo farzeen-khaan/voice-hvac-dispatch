@@ -1,15 +1,32 @@
+from datetime import datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.clock import get_now
+from app.config import TIMEZONE
 from app.db import Base, get_session
 from app.main import app
 
+# Tuesday 8 December 2026, 9:30am in Austin. Tests can move it via the `clock` fixture.
+FROZEN_NOW = datetime(2026, 12, 8, 9, 30, tzinfo=TIMEZONE)
+
+
+class Clock:
+    def __init__(self):
+        self.now = FROZEN_NOW
+
 
 @pytest.fixture
-def client():
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def client(clock):
     # Fresh in-memory database per test; StaticPool keeps one connection so all
     # sessions in the test see the same data.
     engine = create_engine(
@@ -26,6 +43,7 @@ def client():
             session.close()
 
     app.dependency_overrides[get_session] = override
+    app.dependency_overrides[get_now] = lambda: clock.now
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

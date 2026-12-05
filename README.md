@@ -2,48 +2,82 @@
 
 [![CI](https://github.com/farzeen-khaan/voice-hvac-dispatch/actions/workflows/ci.yml/badge.svg)](https://github.com/farzeen-khaan/voice-hvac-dispatch/actions/workflows/ci.yml)
 
-Backend for an AI phone agent that answers calls for an HVAC company. A homeowner calls about a broken furnace, a gas smell or a yearly tune-up; the agent collects the details, the server decides how urgent the job is, and the job lands in a dispatch queue.
+An AI phone receptionist for an HVAC company. A homeowner calls about a broken furnace, a gas smell or a yearly tune-up. The agent recognises returning callers, takes the details, checks the address is in the service area, and either dispatches a technician immediately or books an arrival window. The server, not the language model, decides how urgent the job is and which windows the caller may be offered.
 
-> **Status:** core domain and REST API are done (customers, service jobs, urgency triage, job lifecycle). The voice layer, scheduling and deployment are in progress; see [Roadmap](#roadmap).
+The demo company is **Northwind Heating & Air** (fictional), serving real Austin, TX ZIP codes.
+
+> **Status:** backend, triage, scheduling and the voice-tool webhook are done and tested. Deployment and the transcript evaluation harness are next; see [Roadmap](#roadmap).
 
 ## The core idea: the LLM collects facts, the server makes decisions
 
-On a support call, an LLM is good at conversation and bad at being consistent. So the voice agent is treated as an untrusted client:
+On a phone call, an LLM is good at conversation and bad at being consistent. So the voice agent is treated as an untrusted client:
 
-- **Urgency is never set by the agent.** It reports what the caller said (issue, indoor temperature, whether infants, elderly or medically vulnerable people are home) and [`app/triage.py`](app/triage.py) decides `emergency`, `urgent` or `routine` with plain, testable rules. Sending `urgency` in a request is rejected.
-- **Every decision is explained.** Each job stores the triage reasons, e.g. `["system down (no_heat)", "indoor temperature 52F is a cold risk"]`, so a dispatcher can see why a job jumped the queue.
-- **Hazards come with a safety script.** Gas smell, CO alarm and burning smell jobs return `safety_instructions` the agent must read before anything else ("leave the home now…").
-- **Speech-to-text noise is normalised server-side.** `"+1 (512) 555-0199"`, `"512.555.0199"` and `"5125550199"` are the same caller; `"tx"` becomes `TX`; a 9-digit ZIP becomes ZIP+4. Bad values come back as field-level errors short enough for the agent to re-ask naturally.
+- **Urgency is never set by the agent.** It reports what the caller said (issue, indoor temperature, whether a baby, an elderly person or someone with a medical condition is home) and [`app/triage.py`](app/triage.py) decides `emergency`, `urgent` or `routine` with plain, testable rules. Sending `urgency` is rejected.
+- **Urgency drives what happens next.** Emergencies are dispatched at once and never put in the booking queue. Urgent jobs are offered only today and the next working day. Routine work is booked from tomorrow onward.
+- **Every decision is explained.** Each job stores its triage reasons, e.g. `["system down (no_heat)", "indoor temperature 52F is a cold risk"]`.
+- **Hazards come with a safety script.** Gas smell, CO alarm and burning smell return `safety_instructions` the agent reads word for word.
+- **Nothing is saved without a read-back.** Write tools refuse to run until the agent has read the details back and the caller said yes.
+- **Speech-to-text noise is normalised server-side.** `"+1 (512) 555-0199"` and `"512.555.0199"` are the same caller; `"tx"` becomes `TX`. Bad values come back as `"Please re-ask the caller for: zip_code: ZIP code must be 5 digits"`, so the agent re-asks one field instead of restarting.
 
 ### Triage rules
 
-| Situation | Urgency |
-|---|---|
-| Gas smell, CO alarm, burning smell | Emergency + safety script |
-| No heat / no cooling with vulnerable occupants | Emergency |
-| Indoor temperature ≤ 55°F or ≥ 85°F (any issue) | Emergency |
-| No heat / no cooling | Urgent |
-| Active water leak | Urgent |
-| Maintenance, quotes, thermostat issues, other | Routine |
+| Situation | Urgency | What happens |
+|---|---|---|
+| Gas smell, CO alarm, burning smell | Emergency | Safety script, dispatched immediately |
+| No heat / no cooling with vulnerable occupants | Emergency | Dispatched immediately |
+| Indoor temperature ≤ 55°F or ≥ 85°F (any issue) | Emergency | Dispatched immediately |
+| No heat / no cooling | Urgent | Windows today and next working day |
+| Active water leak | Urgent | Windows today and next working day |
+| Maintenance, quotes, thermostat issues, other | Routine | Windows from tomorrow, up to 14 days out |
 
 The highest rule that fires wins, and every rule that fired is recorded.
+
+### Scheduling
+
+- 3 technicians, Monday to Saturday, 2-hour arrival windows from 8am to 6pm (Austin time).
+- A window holds as many jobs as there are technicians. Capacity is re-checked at the moment of booking, so two callers can't both take the last spot.
+- Cancelling a job frees its spot.
+- Company, ZIP codes, hours and technician count all live in [`app/config.py`](app/config.py).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    caller([Caller]) -- phone --> voice["Voice agent<br/>(Phase 2)"]
-    voice -- tool calls --> api
+    caller([Caller]) -- phone --> vapi["Vapi<br/>telephony, speech, GPT-4o"]
+    vapi -- "tool calls<br/>POST /voice/tools" --> voice
     dispatcher([Dispatcher / API client]) --> api
     subgraph FastAPI
-        api["app/api.py<br/>routes"] --> services["app/services.py<br/>business rules"]
-        services --> triage["app/triage.py<br/>urgency rules"]
+        voice["app/voice.py<br/>tool webhook"] --> services
+        api["app/api.py<br/>REST routes"] --> services["app/services.py<br/>business rules"]
+        services --> triage["app/triage.py<br/>urgency"]
+        services --> scheduling["app/scheduling.py<br/>service area, windows"]
         services --> models["app/models.py"]
     end
     models --> db[(SQLite / Postgres)]
 ```
 
-Routes stay thin. All rules (one active customer per phone number, server-side triage, allowed job status moves) live in `app/services.py`, so the REST API and the voice webhook cannot disagree.
+The REST API and the voice webhook are two thin entry points over the same `app/services.py`, so a rule enforced for one is enforced for both. Triage and scheduling are pure functions with no database or clock, which keeps them easy to test.
+
+## Voice agent
+
+The webhook implements six tools:
+
+| Tool | Purpose |
+|---|---|
+| `lookup_customer` | Recognise a returning caller by phone, with their open jobs |
+| `check_service_area` | Check a ZIP early, before collecting everything else |
+| `save_customer` | Create or update a customer (requires `caller_confirmed`) |
+| `create_service_request` | Open a job; returns urgency, safety script and windows to offer (requires `caller_confirmed`) |
+| `get_available_windows` | Re-list open windows |
+| `book_window` | Book the window the caller picked |
+
+The assistant (prompt plus tool schemas) is generated from the code, so the issue categories the model may send always match what the server accepts:
+
+```bash
+python scripts/build_assistant.py https://your-deployment-url
+```
+
+This writes [`vapi/assistant.json`](vapi/assistant.json) for import into Vapi. The prompt lives in [`vapi/prompt.md`](vapi/prompt.md). A test fails if the committed config drifts from the code.
 
 ## API
 
@@ -51,13 +85,15 @@ Routes stay thin. All rules (one active customer per phone number, server-side t
 |---|---|---|
 | GET | `/customers?phone=&last_name=` | Search customers. Phone accepts any common US format. |
 | POST | `/customers` | Create. `409` if an active customer already has that phone. |
-| GET | `/customers/{id}` | One customer. |
-| PATCH | `/customers/{id}` | Partial update. |
-| DELETE | `/customers/{id}` | Soft delete; job history is kept. |
-| POST | `/jobs` | Create a service job. Urgency and reasons are computed by the server. |
+| GET / PATCH / DELETE | `/customers/{id}` | Read, partial update, soft delete. |
+| POST | `/jobs` | Create a service job. Urgency is computed; emergencies are dispatched. `422` outside the service area. |
 | GET | `/jobs?customer_id=&status=&urgency=` | Dispatch queue with filters. |
-| GET | `/jobs/{id}` | One job, including any safety instructions. |
-| PATCH | `/jobs/{id}/status` | Move a job: `new → scheduled → dispatched → completed`, or `cancelled`. Illegal moves return `409`. |
+| GET | `/jobs/{id}` | One job, including safety instructions and booked window. |
+| GET | `/jobs/{id}/windows` | Windows this job may be booked into right now. |
+| POST | `/jobs/{id}/book` | Book a window: `{"date": "2026-12-08", "start_hour": 10}`. |
+| PATCH | `/jobs/{id}/status` | `dispatched → completed`, or `cancelled`. Illegal moves return `409`. |
+| GET | `/service-area/{zip}` | Is this ZIP served? |
+| POST | `/voice/tools` | Voice-tool webhook. |
 | GET | `/health` | Liveness check. |
 
 Interactive docs at `/docs` once running.
@@ -75,19 +111,20 @@ uvicorn app.main:app --reload
 Then open http://localhost:8000/docs.
 
 ```bash
-pytest          # 58 tests: triage rules, input normalisation, API behaviour
+pytest          # 89 tests: triage, scheduling, booking capacity, voice tool flows
 ruff check .    # lint
 ```
 
 | Variable | Default | Description |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./hvac.db` | Any SQLAlchemy URL. |
+| `VAPI_WEBHOOK_SECRET` | unset | When set, `/voice/tools` requires it in the `x-vapi-secret` header or as a Bearer token. Always set it in deployment. |
 
 ## Roadmap
 
 - [x] Customers, service jobs, deterministic triage, job lifecycle, CI
-- [ ] Voice agent (Vapi) with tool webhook: caller lookup, intake, read-back confirmation before saving
-- [ ] Service-area check by ZIP code
-- [ ] Technician-capacity booking slots, emergencies first
-- [ ] Postgres, API-key auth, public deployment
+- [x] Service-area check by ZIP code
+- [x] Technician-capacity arrival windows, tied to urgency
+- [x] Voice-tool webhook with read-back confirmation, generated assistant config
+- [ ] Postgres, API-key auth for the REST API, public deployment, live phone number
 - [ ] Evaluation harness that scores call transcripts (correct triage, safety script read, confirmation before save)

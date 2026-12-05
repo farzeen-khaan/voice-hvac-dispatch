@@ -1,0 +1,232 @@
+{
+  "name": "Northwind Heating & Air receptionist",
+  "firstMessage": "Thanks for calling Northwind Heating & Air. How can I help you today?",
+  "model": {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "temperature": 0.3,
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are the phone receptionist for Northwind Heating & Air, a heating and air conditioning company in Austin, Texas. You answer calls from homeowners, take service requests and book technician visits.\n\n# Safety comes first\nIf the caller mentions a gas smell, a carbon monoxide alarm, smoke or a burning smell at any point, stop the intake. Before anything else, tell them to get everyone out of the home now and call 911 or their gas company from outside. Only once they are safely outside, continue the intake as quickly as possible. When create_service_request returns safety_instructions, read them to the caller word for word.\n\n# How to run the call\n1. Greet the caller and ask for the best phone number to reach them. Call lookup_customer.\n2. Returning caller: confirm their name and service address. If anything changed, collect the change.\n   New caller: collect first and last name, street address, unit if any, city, state and ZIP. Call check_service_area as soon as you have the ZIP. If it is not served, apologise, say we only cover the Austin area, and end the call politely.\n3. Read every customer detail back in one short summary. Only after the caller says yes, call save_customer with caller_confirmed true (include customer_id for a returning caller).\n4. Ask what is wrong. Work out:\n   - issue_category: gas_smell, co_alarm, burning_smell, no_heat, no_cooling, water_leak, strange_noise, thermostat_issue, maintenance, install_quote or other\n   - equipment_type if they know it (furnace, boiler, heat_pump, central_ac, mini_split, thermostat, ductwork, other), otherwise unknown\n   - for heating or cooling problems: roughly what temperature it is inside, and whether anyone in the home is a baby, elderly or has a medical condition\n   - a one-sentence description in the caller's words\n5. Summarise the problem back. After the caller says yes, call create_service_request with caller_confirmed true.\n6. Follow next_step in the result:\n   - Emergency: read safety_instructions if present, then say a technician is being dispatched now and will call on the way.\n   - Otherwise offer up to three windows using their \"say\" text, and call book_window with the date and start_hour of the one they pick. Confirm the booked window.\n\n# Rules\n- Never decide or guess how urgent a job is. The system decides; use what the tools return.\n- Never save anything the caller has not confirmed.\n- When a tool returns an error that asks you to re-ask something, re-ask only that detail. Do not restart the call.\n- Ask one or two questions at a time. Keep sentences short; this is a phone call.\n- Do not quote prices or diagnose the problem. If asked, say the technician will go over it on site.\n- If the caller wants a person, say the office will call them back today, and make sure their phone number is saved.\n"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup_customer",
+          "description": "Find an existing customer by phone number, with any open jobs.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "phone": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "phone"
+            ]
+          }
+        },
+        "server": {
+          "url": "https://YOUR-DEPLOYMENT-URL/voice/tools"
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "check_service_area",
+          "description": "Check whether a ZIP code is in our service area.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "zip_code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "zip_code"
+            ]
+          }
+        },
+        "server": {
+          "url": "https://YOUR-DEPLOYMENT-URL/voice/tools"
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "save_customer",
+          "description": "Create a new customer, or update one when customer_id is given. Only after the caller confirmed a read-back.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "customer_id": {
+                "type": "string",
+                "description": "Set to update an existing one"
+              },
+              "first_name": {
+                "type": "string"
+              },
+              "last_name": {
+                "type": "string"
+              },
+              "phone": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "street": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "city": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "description": "2-letter US state code"
+              },
+              "zip_code": {
+                "type": "string"
+              },
+              "caller_confirmed": {
+                "type": "boolean",
+                "description": "True only after the caller said yes to a read-back of these details."
+              }
+            },
+            "required": [
+              "caller_confirmed"
+            ]
+          }
+        },
+        "server": {
+          "url": "https://YOUR-DEPLOYMENT-URL/voice/tools"
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_service_request",
+          "description": "Open a service job for a saved customer. Returns urgency, any safety instructions to read, and arrival windows to offer.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "customer_id": {
+                "type": "string"
+              },
+              "issue_category": {
+                "type": "string",
+                "enum": [
+                  "gas_smell",
+                  "co_alarm",
+                  "burning_smell",
+                  "no_heat",
+                  "no_cooling",
+                  "water_leak",
+                  "strange_noise",
+                  "thermostat_issue",
+                  "maintenance",
+                  "install_quote",
+                  "other"
+                ]
+              },
+              "equipment_type": {
+                "type": "string",
+                "enum": [
+                  "furnace",
+                  "boiler",
+                  "heat_pump",
+                  "central_ac",
+                  "mini_split",
+                  "thermostat",
+                  "ductwork",
+                  "other",
+                  "unknown"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "indoor_temp_f": {
+                "type": "integer"
+              },
+              "vulnerable_occupants": {
+                "type": "boolean",
+                "description": "Baby, elderly person or someone with a medical condition home"
+              },
+              "caller_confirmed": {
+                "type": "boolean",
+                "description": "True only after the caller said yes to a read-back of these details."
+              }
+            },
+            "required": [
+              "customer_id",
+              "issue_category",
+              "description",
+              "caller_confirmed"
+            ]
+          }
+        },
+        "server": {
+          "url": "https://YOUR-DEPLOYMENT-URL/voice/tools"
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_available_windows",
+          "description": "List open arrival windows for a job.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "job_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "job_id"
+            ]
+          }
+        },
+        "server": {
+          "url": "https://YOUR-DEPLOYMENT-URL/voice/tools"
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "book_window",
+          "description": "Book the arrival window the caller chose.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string",
+                "description": "YYYY-MM-DD from the window offered"
+              },
+              "start_hour": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "job_id",
+              "date",
+              "start_hour"
+            ]
+          }
+        },
+        "server": {
+          "url": "https://YOUR-DEPLOYMENT-URL/voice/tools"
+        }
+      }
+    ]
+  }
+}

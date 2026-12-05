@@ -43,9 +43,10 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
-# Allowed status moves. Anything not listed here is rejected by the service layer.
+# Allowed manual status moves (PATCH /jobs/{id}/status). NEW -> SCHEDULED is missing on
+# purpose: a job becomes scheduled only by booking a window (services.book_window).
 JOB_TRANSITIONS: dict[JobStatus, set[JobStatus]] = {
-    JobStatus.NEW: {JobStatus.SCHEDULED, JobStatus.DISPATCHED, JobStatus.CANCELLED},
+    JobStatus.NEW: {JobStatus.DISPATCHED, JobStatus.CANCELLED},
     JobStatus.SCHEDULED: {JobStatus.DISPATCHED, JobStatus.CANCELLED},
     JobStatus.DISPATCHED: {JobStatus.COMPLETED, JobStatus.CANCELLED},
     JobStatus.COMPLETED: set(),

@@ -1,6 +1,6 @@
 """Pydantic request and response models."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
@@ -85,6 +85,27 @@ class JobStatusUpdate(_In):
     status: JobStatus
 
 
+class BookingRequest(_In):
+    date: date
+    start_hour: int = Field(description="Window start in local 24h time, e.g. 10 for 10am-12pm")
+
+
+class WindowOut(BaseModel):
+    date: date
+    start_hour: int
+    end_hour: int
+    label: str
+
+    @classmethod
+    def of(cls, w) -> "WindowOut":
+        return cls(date=w.day, start_hour=w.start_hour, end_hour=w.end_hour, label=w.label)
+
+
+class ServiceAreaOut(BaseModel):
+    zip_code: str
+    served: bool
+
+
 class JobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -99,5 +120,8 @@ class JobOut(BaseModel):
     triage_reasons: list[str]
     safety_instructions: str | None = None
     status: JobStatus
+    window_date: date | None = None
+    window_start: int | None = None
+    window_label: str | None = None
     created_at: datetime
     updated_at: datetime

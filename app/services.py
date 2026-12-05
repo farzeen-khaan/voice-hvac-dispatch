@@ -2,13 +2,15 @@
 these functions, so a rule enforced here cannot be bypassed by either client.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import config
 from app.enums import JOB_TRANSITIONS, JobStatus, Urgency
 from app.models import Customer, ServiceJob
+from app.scheduling import Window, candidate_windows, in_service_area
 from app.schemas import CustomerCreate, CustomerUpdate, JobCreate
 from app.triage import triage
 
@@ -18,7 +20,11 @@ class NotFound(Exception):
 
 
 class Conflict(Exception):
-    pass
+    """The request is valid but clashes with current state (duplicate, full, wrong status)."""
+
+
+class InvalidRequest(Exception):
+    """The request breaks a business rule (outside service area, window not offered)."""
 
 
 # ---- customers ----------------------------------------------------------------
@@ -84,11 +90,58 @@ def delete_customer(db: Session, customer_id: str) -> None:
 
 
 def create_job(db: Session, data: JobCreate) -> ServiceJob:
-    """Create a job. Urgency is decided here by app.triage, never by the client."""
-    get_customer(db, data.customer_id)
+    """Create a job. Urgency is decided here by app.triage, never by the client.
+
+    Emergencies skip booking and are dispatched immediately.
+    """
+    customer = get_customer(db, data.customer_id)
+    if not in_service_area(customer.zip_code):
+        raise InvalidRequest(f"ZIP {customer.zip_code} is outside our service area")
     result = triage(data.issue_category, data.indoor_temp_f, data.vulnerable_occupants)
     job = ServiceJob(**data.model_dump(), urgency=result.urgency, triage_reasons=result.reasons)
+    if job.urgency is Urgency.EMERGENCY:
+        job.status = JobStatus.DISPATCHED
     db.add(job)
+    db.commit()
+    return job
+
+
+def _booked_count(db: Session, window: Window) -> int:
+    return db.scalar(
+        select(func.count())
+        .select_from(ServiceJob)
+        .where(
+            ServiceJob.window_date == window.day,
+            ServiceJob.window_start == window.start_hour,
+            ServiceJob.status != JobStatus.CANCELLED,
+        )
+    )
+
+
+def available_windows(db: Session, job_id: str, now: datetime) -> list[Window]:
+    """Windows this job may be booked into right now, with free capacity."""
+    job = get_job(db, job_id)
+    return [
+        w for w in candidate_windows(job.urgency, now) if _booked_count(db, w) < config.TECHNICIANS
+    ]
+
+
+def book_window(db: Session, job_id: str, day: date, start_hour: int, now: datetime) -> ServiceJob:
+    job = get_job(db, job_id)
+    if job.urgency is Urgency.EMERGENCY:
+        raise Conflict("emergency jobs are dispatched immediately, not booked")
+    if job.status is not JobStatus.NEW:
+        raise Conflict(f"job is already {job.status.value}")
+
+    window = Window(day, start_hour)
+    if window not in candidate_windows(job.urgency, now):
+        raise InvalidRequest(f"{window.label} is not available for {job.urgency.value} jobs")
+    # Re-count at save time so two callers can't both take the last spot.
+    if _booked_count(db, window) >= config.TECHNICIANS:
+        raise Conflict(f"{window.label} is fully booked")
+
+    job.window_date, job.window_start = day, start_hour
+    job.status = JobStatus.SCHEDULED
     db.commit()
     return job
 

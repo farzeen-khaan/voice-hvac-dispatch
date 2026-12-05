@@ -1,13 +1,14 @@
 """SQLAlchemy ORM models."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Date, DateTime, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
 from app.enums import EquipmentType, IssueCategory, JobStatus, Urgency
+from app.scheduling import Window
 from app.triage import SAFETY_INSTRUCTIONS
 
 
@@ -68,6 +69,12 @@ class ServiceJob(Base):
     triage_reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
 
     status: Mapped[JobStatus] = mapped_column(_enum(JobStatus), default=JobStatus.NEW, index=True)
+
+    # Booked arrival window (local business time). Empty until booked; emergencies
+    # are dispatched without one.
+    window_date: Mapped[date | None] = mapped_column(Date, index=True)
+    window_start: Mapped[int | None] = mapped_column(Integer)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
@@ -79,3 +86,9 @@ class ServiceJob(Base):
     def safety_instructions(self) -> str | None:
         """What the caller must be told before anything else, for hazard categories."""
         return SAFETY_INSTRUCTIONS.get(self.issue_category)
+
+    @property
+    def window_label(self) -> str | None:
+        if self.window_date is None or self.window_start is None:
+            return None
+        return Window(self.window_date, self.window_start).label
