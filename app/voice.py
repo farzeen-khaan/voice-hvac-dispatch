@@ -17,13 +17,16 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from pydantic import ValidationError
+from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app import services
 from app.clock import get_now
 from app.db import get_session
-from app.enums import JobStatus, Urgency
-from app.models import Customer, ServiceJob
+from app.enums import Urgency
+from app.models import Customer, ServiceJob, ToolCallRecord
+from app.observability import Span, emit
 from app.scheduling import in_service_area
 from app.schemas import BookingRequest, CustomerCreate, CustomerUpdate, JobCreate
 from app.security import secret_matches
@@ -32,6 +35,13 @@ from app.validators import normalize_phone, normalize_zip
 router = APIRouter(prefix="/voice", tags=["voice"])
 
 MAX_WINDOWS_OFFERED = 3
+# Tools that change data. A repeated delivery of one of these must not act twice.
+WRITE_TOOLS = frozenset({"save_customer", "create_service_request", "book_window"})
+SYSTEM_SLOW = (
+    "The booking system is not responding right now. Apologise, make sure you have the "
+    "caller's phone number, and tell them the office will call back shortly to finish."
+)
+IN_PROGRESS = "This request is still being processed. Wait a moment, then check before retrying."
 NOT_CONFIRMED = (
     "Not saved. Read every detail back to the caller and get a clear yes, "
     "then call this tool again with caller_confirmed set to true."
@@ -105,11 +115,7 @@ def lookup_customer(db: Session, now: datetime, phone: str) -> dict:
     customer = services.find_customer_by_phone(db, phone)
     if customer is None:
         return {"found": False}
-    open_jobs = [
-        _job(j)
-        for j in customer.jobs
-        if j.status in (JobStatus.NEW, JobStatus.SCHEDULED, JobStatus.DISPATCHED)
-    ]
+    open_jobs = [_job(j) for j in services.open_jobs(db, customer.id)]
     return {"found": True, "customer": _customer(customer), "open_jobs": open_jobs}
 
 
@@ -202,6 +208,49 @@ def run_tool(db: Session, now: datetime, name: str, arguments: dict) -> dict:
     except (services.NotFound, services.Conflict, services.InvalidRequest) as exc:
         msg = str(exc)
         raise ToolError(msg[:1].upper() + msg[1:] + ".") from exc
+    except OperationalError as exc:  # database unreachable or statement timeout
+        db.rollback()
+        raise ToolError(SYSTEM_SLOW) from exc
+
+
+def execute(db: Session, now: datetime, call_id: str, name: str, arguments: dict) -> str:
+    """Run a tool and return its result as the JSON string the platform expects.
+
+    Write tools run at most once per toolCallId: the first delivery claims the id
+    (primary-key insert), a repeat gets the stored result back.
+    """
+    if name not in WRITE_TOOLS or not call_id:
+        return json.dumps(run_tool(db, now, name, arguments))
+
+    claim = ToolCallRecord(tool_call_id=call_id, tool=name)  # keep a strong reference
+    db.add(claim)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        previous = db.get(ToolCallRecord, call_id)
+        if previous is not None and previous.result is not None:
+            return previous.result
+        raise ToolError(IN_PROGRESS) from None
+    except OperationalError as exc:
+        db.rollback()
+        raise ToolError(SYSTEM_SLOW) from exc
+
+    try:
+        result = json.dumps(run_tool(db, now, name, arguments))
+    except Exception:
+        # Failed calls change nothing, so release the claim: a corrected retry may run.
+        db.rollback()
+        try:
+            db.execute(delete(ToolCallRecord).where(ToolCallRecord.tool_call_id == call_id))
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+        raise
+
+    claim.result = result
+    db.commit()
+    return result
 
 
 # ---- endpoint -----------------------------------------------------------------
@@ -217,18 +266,31 @@ def tool_calls(
     if message.get("type") != "tool-calls":
         return {}  # other server messages are acknowledged and ignored for now
 
+    call_id = (message.get("call") or {}).get("id")
     results = []
     for call in message.get("toolCallList") or []:
         fn = call.get("function") or {}
         args = fn.get("arguments") or {}
+        name = fn.get("name", "")
         entry: dict[str, str] = {"toolCallId": call.get("id", "")}
-        try:
-            if isinstance(args, str):
-                args = json.loads(args or "{}")
-            entry["result"] = json.dumps(run_tool(db, now, fn.get("name", ""), args))
-        except ToolError as exc:
-            entry["error"] = str(exc)
-        except json.JSONDecodeError:
-            entry["error"] = "Arguments were not valid JSON."
+        with Span() as span:
+            try:
+                if isinstance(args, str):
+                    args = json.loads(args or "{}")
+                entry["result"] = execute(db, now, entry["toolCallId"], name, args)
+            except ToolError as exc:
+                entry["error"] = str(exc)
+            except json.JSONDecodeError:
+                entry["error"] = "Arguments were not valid JSON."
+        # Never log arguments or results: they hold callers' names, phones and addresses.
+        emit(
+            "tool_call",
+            call_id=call_id,
+            tool_call_id=entry["toolCallId"],
+            tool=name,
+            ok="error" not in entry,
+            ms=span.ms,
+            queries=span.queries,
+        )
         results.append(entry)
     return {"results": results}

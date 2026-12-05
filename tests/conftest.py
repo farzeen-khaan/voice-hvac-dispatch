@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -45,6 +45,25 @@ def engine():
     yield eng
     Base.metadata.drop_all(eng)
     eng.dispose()
+
+
+class QueryCounter:
+    """Counts SQL statements sent to the database, so tests can enforce query budgets."""
+
+    def __init__(self, engine):
+        self.count = 0
+        event.listen(engine, "before_cursor_execute", self._on_execute)
+
+    def _on_execute(self, *args):
+        self.count += 1
+
+    def reset(self):
+        self.count = 0
+
+
+@pytest.fixture
+def queries(engine):
+    return QueryCounter(engine)
 
 
 @pytest.fixture

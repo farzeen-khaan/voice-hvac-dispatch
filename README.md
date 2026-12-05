@@ -6,7 +6,7 @@ An AI phone receptionist for an HVAC company. A homeowner calls about a broken f
 
 The demo company is **Northwind Heating & Air** (fictional), serving real Austin, TX ZIP codes.
 
-> **Status:** backend, triage, scheduling, the voice-tool webhook and production hardening are done and tested on SQLite and Postgres. A public deployment and the transcript evaluation harness are next; see [Roadmap](#roadmap).
+> **Status:** backend, triage, scheduling, the voice-tool webhook and production hardening are done, benchmarked and tested on SQLite and Postgres. Public deployment and the transcript evaluation harness are next; see [Roadmap](#roadmap).
 
 ## The core idea: the LLM collects facts, the server makes decisions
 
@@ -98,6 +98,40 @@ This writes [`vapi/assistant.json`](vapi/assistant.json) for import into Vapi. T
 
 Interactive docs at `/docs` once running.
 
+## Performance and reliability
+
+On a phone call, server time is silence. The hot path is designed around one number: **SQL round trips per tool call**, because each one crosses the network to a hosted database.
+
+Measured with [`scripts/bench.py`](scripts/bench.py): 300 simulated calls (1,065 tool calls) against Postgres 16, server time only:
+
+| Tool call | p50 | p95 | SQL statements | + network at 1 ms RTT | + network at 30 ms RTT |
+|---|---|---|---|---|---|
+| `lookup_customer` | 6.3 ms | 8.5 ms | 1 | ~7 ms | ~36 ms |
+| `save_customer` | 11.7 ms | 15.6 ms | 4 | ~16 ms | ~132 ms |
+| `create_service_request` | 13.8 ms | 17.7 ms | 5 | ~19 ms | ~164 ms |
+| `book_window` | 14.0 ms | 17.1 ms | 6 | ~20 ms | ~194 ms |
+
+Peak memory for the whole process: about 80 MB.
+
+What keeps it there:
+
+- **One query for capacity, whatever the horizon.** The first version counted bookings window by window: 62 statements for a routine request looking 14 days ahead (about 1.9 s of round trips across regions). It now groups all windows in a single query: 5 statements in total, the same for a 2-day or 14-day horizon.
+- **Query budgets in CI.** [`tests/test_query_budgets.py`](tests/test_query_budgets.py) fails the build if a change adds a statement to any tool call, or if lookup cost grows with a customer's job history.
+- **No per-transaction setup cost.** The statement time limit is a database role setting (migration 0003), not a `SET` before every transaction.
+
+Correctness under concurrency and failure:
+
+| Risk | Guard | Proof |
+|---|---|---|
+| Two callers take the last spot in a window | Transaction-scoped advisory lock per window, capacity re-counted inside it | 6 threads race for 1 spot on Postgres: exactly 1 wins. Fails with the lock removed. |
+| Two calls register the same phone at once | Partial unique index on active phone numbers | 6 threads race: exactly 1 customer. Fails with the index removed. |
+| Voice platform re-delivers a tool call after a slow response | Write tools claim their `toolCallId`; a repeat returns the stored result | A retried booking returns success instead of "already scheduled"; a retried request opens one job, not two. |
+| A slow query leaves the caller in silence | 3 s statement timeout; the agent gets a spoken fallback | Postgres test: `pg_sleep(5)` is cancelled in under 2 s. |
+| Bad data from a future code path | CHECK constraints on enums, temperature range and window completeness | Writing half a window is rejected by the database itself. |
+| Schema drift between code and database | Alembic migrations; tests fail if models and migrations disagree or a downgrade breaks | Upgrade, compare, downgrade and re-upgrade on SQLite and Postgres in CI. |
+
+**Observability:** one JSON log line per tool call and per HTTP request, with call ID, duration and statement count. Arguments and results are never logged, because they contain callers' names, phone numbers and addresses; a test enforces this. Responses carry a `Server-Timing` header.
+
 ## Run it
 
 Requires Python 3.11+.
@@ -112,7 +146,8 @@ Then open http://localhost:8000/docs.
 
 ```bash
 pytest                                     # SQLite, no setup
-TEST_DATABASE_URL=postgresql://... pytest  # same suite on Postgres, plus the booking race test
+TEST_DATABASE_URL=postgresql://... pytest  # same suite on Postgres, plus race, timeout and migration tests
+DATABASE_URL=postgresql://... python scripts/bench.py   # benchmark (wipes that database)
 ruff check .
 ```
 
@@ -125,17 +160,22 @@ CI runs the suite on SQLite (Python 3.11, 3.12) and on Postgres 16, then builds 
 | `DATABASE_URL` | `sqlite:///./hvac.db` | Any SQLAlchemy URL. `postgres://` and `postgresql://` URLs from hosting platforms are accepted as-is. |
 | `API_KEY` | unset | When set, every REST route needs it in the `X-API-Key` header. `/health` and `/voice/*` are exempt. |
 | `VAPI_WEBHOOK_SECRET` | unset | When set, `/voice/tools` needs it in the `x-vapi-secret` header or as a Bearer token. |
-| `APP_ENV` | `development` | `production` (the Docker image default) refuses to start without `API_KEY`, `VAPI_WEBHOOK_SECRET` and a Postgres `DATABASE_URL`. |
+| `APP_ENV` | `development` | `production` (the Docker image default) refuses to start or migrate without `API_KEY`, `VAPI_WEBHOOK_SECRET` and a Postgres `DATABASE_URL`. In development, tables are created automatically; in production, Alembic owns the schema. |
 
 ## Deploy
 
-The included `Dockerfile` runs anywhere that runs containers and reads `PORT` from the host. For example, on Railway:
+### Vercel + Neon (serverless, free tier)
 
-1. Create a project from this GitHub repo; Railway builds the Dockerfile automatically.
-2. Add a PostgreSQL service and set the app's `DATABASE_URL` to reference it.
-3. Set `API_KEY` and `VAPI_WEBHOOK_SECRET` to long random values.
-4. Generate a public domain and set the health check path to `/health`.
-5. Run `python scripts/build_assistant.py https://<your-domain>`, import `vapi/assistant.json` into Vapi, and set the tool server secret to `VAPI_WEBHOOK_SECRET`.
+1. Create a Neon project in a US East region and copy the **pooled** connection string.
+2. Import this repo into Vercel and set `APP_ENV=production`, `DATABASE_URL`, `API_KEY` and `VAPI_WEBHOOK_SECRET`.
+3. Deploy. The build runs `alembic upgrade head` before the new version takes traffic (see `[tool.vercel.scripts]` in `pyproject.toml`), and Vercel serves the FastAPI `app` from `app/main.py`.
+4. Run `python scripts/build_assistant.py https://<your-domain>`, import `vapi/assistant.json` into Vapi, and set the tool server secret to `VAPI_WEBHOOK_SECRET`.
+
+Both services scale to zero on the free tier, so the first call after a quiet period pays a cold start of roughly a second or two. Warm calls follow the table above.
+
+### Any container host
+
+The `Dockerfile` migrates and then starts uvicorn on `$PORT`, so it runs on Railway, Render, Fly.io or Cloud Run with the same four variables and a health check on `/health`. CI builds and smoke-tests the image on every push.
 
 ## Roadmap
 
@@ -144,5 +184,6 @@ The included `Dockerfile` runs anywhere that runs containers and reads `PORT` fr
 - [x] Technician-capacity arrival windows, tied to urgency
 - [x] Voice-tool webhook with read-back confirmation, generated assistant config
 - [x] Postgres with race-safe booking, API-key auth, production config guard, Docker image
+- [x] Query budgets, idempotent tool calls, statement timeouts, migrations, structured logs, benchmark
 - [ ] Public deployment and live phone number
 - [ ] Evaluation harness that scores call transcripts (correct triage, safety script read, confirmation before save)

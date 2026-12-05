@@ -1,6 +1,8 @@
+# Mirrors [project].dependencies in pyproject.toml (checked by tests/test_packaging.py).
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30
 sqlalchemy>=2.0,<3.0
+alembic>=1.13,<2.0
 psycopg[binary]>=3.2,<4.0
 pydantic[email]>=2.7,<3.0
-tzdata>=2024.1  # time zone data for slim containers
+tzdata>=2024.1

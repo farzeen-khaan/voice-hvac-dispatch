@@ -3,6 +3,22 @@ name = "voice-hvac-dispatch"
 version = "0.1.0"
 description = "AI phone agent backend for HVAC companies: emergency triage, customer records and service-job booking."
 requires-python = ">=3.11"
+# Runtime dependencies. requirements.txt mirrors this list for pip and Docker; a test
+# fails if the two drift apart.
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0,<3.0",
+    "alembic>=1.13,<2.0",
+    "psycopg[binary]>=3.2,<4.0",
+    "pydantic[email]>=2.7,<3.0",
+    "tzdata>=2024.1",
+]
+
+[tool.vercel.scripts]
+# Runs on every Vercel deploy, after dependencies install and before the new version
+# serves traffic. migrations/env.py refuses to run against SQLite in production.
+build = "python -m alembic upgrade head"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

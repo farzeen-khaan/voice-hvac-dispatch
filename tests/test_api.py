@@ -137,3 +137,25 @@ def test_illegal_status_transition_is_conflict(client, customer):
     client.patch(f"/jobs/{job_id}/status", json={"status": "cancelled"})
     r = client.patch(f"/jobs/{job_id}/status", json={"status": "dispatched"})
     assert r.status_code == 409
+
+
+def test_database_rejects_values_the_api_would_never_send(client, customer, session_factory):
+    """Constraints hold even if a future code path skips Pydantic validation."""
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models import ServiceJob
+
+    with session_factory() as db:
+        bad = ServiceJob(
+            customer_id=customer["id"],
+            equipment_type="furnace",
+            issue_category="no_heat",
+            description="x",
+            urgency="urgent",
+            triage_reasons=[],
+            window_start=10,  # window_date missing: half a window
+        )
+        db.add(bad)
+        with pytest.raises(IntegrityError):
+            db.commit()

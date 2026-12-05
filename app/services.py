@@ -5,6 +5,7 @@ these functions, so a rule enforced here cannot be bypassed by either client.
 from datetime import UTC, date, datetime
 
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import config
@@ -61,8 +62,21 @@ def create_customer(db: Session, data: CustomerCreate) -> Customer:
         raise Conflict(f"a customer with phone {data.phone} already exists")
     customer = Customer(**data.model_dump())
     db.add(customer)
-    db.commit()
+    _commit_unique_phone(db, data.phone)
     return customer
+
+
+def _commit_unique_phone(db: Session, phone: str) -> None:
+    """Commit, turning the database's one-active-customer-per-phone index into a Conflict.
+
+    The check above gives a friendly early answer; this catches the case it can't: two
+    calls registering the same number at the same moment.
+    """
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise Conflict(f"a customer with phone {phone} already exists") from exc
 
 
 def update_customer(db: Session, customer_id: str, data: CustomerUpdate) -> Customer:
@@ -75,7 +89,7 @@ def update_customer(db: Session, customer_id: str, data: CustomerUpdate) -> Cust
             raise Conflict(f"a customer with phone {new_phone} already exists")
     for field, value in changes.items():
         setattr(customer, field, value)
-    db.commit()
+    _commit_unique_phone(db, customer.phone)
     return customer
 
 
@@ -132,12 +146,45 @@ def _lock_window(db: Session, window: Window) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
 
+def _booked_counts(db: Session, windows: list[Window]) -> dict[tuple[date, int], int]:
+    """Bookings per window for every window in the list, in a single query.
+
+    Counting window by window costs one round trip each: 62 for a 14-day routine
+    horizon. On a hosted database that is audible silence on a call.
+    """
+    if not windows:
+        return {}
+    rows = db.execute(
+        select(ServiceJob.window_date, ServiceJob.window_start, func.count())
+        .where(
+            ServiceJob.window_date.between(windows[0].day, windows[-1].day),
+            ServiceJob.status != JobStatus.CANCELLED,
+        )
+        .group_by(ServiceJob.window_date, ServiceJob.window_start)
+    )
+    return {(day, start): n for day, start, n in rows}
+
+
 def available_windows(db: Session, job_id: str, now: datetime) -> list[Window]:
     """Windows this job may be booked into right now, with free capacity."""
     job = get_job(db, job_id)
-    return [
-        w for w in candidate_windows(job.urgency, now) if _booked_count(db, w) < config.TECHNICIANS
-    ]
+    candidates = candidate_windows(job.urgency, now)
+    booked = _booked_counts(db, candidates)
+    return [w for w in candidates if booked.get((w.day, w.start_hour), 0) < config.TECHNICIANS]
+
+
+def open_jobs(db: Session, customer_id: str) -> list[ServiceJob]:
+    """Jobs still in progress for a customer, filtered in SQL rather than loading history."""
+    return list(
+        db.scalars(
+            select(ServiceJob)
+            .where(
+                ServiceJob.customer_id == customer_id,
+                ServiceJob.status.in_((JobStatus.NEW, JobStatus.SCHEDULED, JobStatus.DISPATCHED)),
+            )
+            .order_by(ServiceJob.created_at.desc())
+        )
+    )
 
 
 def book_window(db: Session, job_id: str, day: date, start_hour: int, now: datetime) -> ServiceJob:

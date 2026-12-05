@@ -1,4 +1,5 @@
 import json
+import uuid
 
 import pytest
 
@@ -7,14 +8,18 @@ from tests.conftest import VALID_CUSTOMER
 NEW_CALLER = {k: v for k, v in VALID_CUSTOMER.items() if k != "email"}
 
 
-def call(client, name, args, *, as_string=False, headers=None):
-    """Send one tool call the way the voice platform does; return (ok, payload)."""
+def call(client, name, args, *, as_string=False, headers=None, call_id=None):
+    """Send one tool call the way the voice platform does; return (ok, payload).
+
+    Every call gets a fresh toolCallId unless one is given (to simulate a retry).
+    """
+    call_id = call_id or f"call_{uuid.uuid4().hex}"
     body = {
         "message": {
             "type": "tool-calls",
             "toolCallList": [
                 {
-                    "id": "call_1",
+                    "id": call_id,
                     "type": "function",
                     "function": {
                         "name": name,
@@ -27,7 +32,7 @@ def call(client, name, args, *, as_string=False, headers=None):
     r = client.post("/voice/tools", json=body, headers=headers or {})
     assert r.status_code == 200, r.text
     [entry] = r.json()["results"]
-    assert entry["toolCallId"] == "call_1"
+    assert entry["toolCallId"] == call_id
     if "error" in entry:
         return False, entry["error"]
     return True, json.loads(entry["result"])
@@ -174,3 +179,77 @@ def test_committed_assistant_config_matches_the_code():
 
     committed = json.loads(Path("vapi/assistant.json").read_text())
     assert committed == build("https://YOUR-DEPLOYMENT-URL")
+
+
+# ---- retries and failures ------------------------------------------------------
+
+
+def _service_request(customer_id):
+    return {
+        "customer_id": customer_id,
+        "issue_category": "no_heat",
+        "description": "Furnace blowing cold air",
+        "indoor_temp_f": 62,
+        "caller_confirmed": True,
+    }
+
+
+def test_retried_write_returns_the_first_result_and_acts_once(client, customer):
+    ok1, first = call(
+        client, "create_service_request", _service_request(customer["id"]), call_id="retry-1"
+    )
+    ok2, again = call(
+        client, "create_service_request", _service_request(customer["id"]), call_id="retry-1"
+    )
+    assert ok1 and ok2
+    assert again == first
+    assert len(client.get("/jobs", params={"customer_id": customer["id"]}).json()) == 1
+
+
+def test_retried_booking_still_reports_success(client, customer):
+    ok, req = call(client, "create_service_request", _service_request(customer["id"]))
+    w = req["available_windows"][0]
+    args = {"job_id": req["job_id"], "date": w["date"], "start_hour": w["start_hour"]}
+    ok1, first = call(client, "book_window", args, call_id="book-1")
+    # Without idempotency this would fail with "job is already scheduled".
+    ok2, again = call(client, "book_window", args, call_id="book-1")
+    assert ok1 and ok2 and again == first
+
+
+def test_failed_write_releases_its_id_so_a_corrected_retry_runs(client):
+    ok, err = call(
+        client,
+        "save_customer",
+        {**NEW_CALLER, "zip_code": "7", "caller_confirmed": True},
+        call_id="fix-1",
+    )
+    assert not ok
+    ok, res = call(
+        client, "save_customer", {**NEW_CALLER, "caller_confirmed": True}, call_id="fix-1"
+    )
+    assert ok and res["saved"]
+
+
+def test_reads_are_not_recorded(client, session_factory):
+    from app.models import ToolCallRecord
+
+    call(client, "check_service_area", {"zip_code": "78701"}, call_id="read-1")
+    with session_factory() as db:
+        assert db.get(ToolCallRecord, "read-1") is None
+
+
+def test_database_outage_becomes_a_spoken_fallback(client, customer, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from app import services
+
+    def down(*args, **kwargs):
+        raise OperationalError(
+            "SELECT 1", {}, Exception("canceling statement due to statement timeout")
+        )
+
+    monkeypatch.setattr(services, "create_job", down)
+    ok, err = call(client, "create_service_request", _service_request(customer["id"]))
+    assert not ok and "office will call back" in err
+    # The claim was released: once the database recovers, the same call can run.
+    monkeypatch.undo()

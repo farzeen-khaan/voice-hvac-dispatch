@@ -2,18 +2,23 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from app.api import router
 from app.db import Base, engine
-from app.security import check_production_config
+from app.observability import Span, configure_logging, emit
+from app.security import check_production_config, is_production
 from app.voice import router as voice_router
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    configure_logging()
     check_production_config()
-    Base.metadata.create_all(engine)
+    if not is_production():
+        # Zero-setup local runs. In production the schema belongs to Alembic
+        # (`alembic upgrade head` runs at deploy time, before traffic).
+        Base.metadata.create_all(engine)
     yield
 
 
@@ -28,6 +33,22 @@ app = FastAPI(
 )
 app.include_router(router)
 app.include_router(voice_router)
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    with Span() as span:
+        response = await call_next(request)
+    emit(
+        "http_request",
+        method=request.method,
+        path=request.url.path,
+        status=response.status_code,
+        ms=span.ms,
+        queries=span.queries,
+    )
+    response.headers["Server-Timing"] = f"app;dur={span.ms}"
+    return response
 
 
 @app.get("/health", tags=["meta"])

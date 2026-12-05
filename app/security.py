@@ -23,9 +23,13 @@ def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
         raise HTTPException(401, "missing or invalid X-API-Key header")
 
 
+def is_production() -> bool:
+    return os.getenv("APP_ENV") == "production"
+
+
 def check_production_config() -> None:
     """Fail at startup, not on the first real call, if production is misconfigured."""
-    if os.getenv("APP_ENV") != "production":
+    if not is_production():
         return
     problems = [
         f"{name} is not set" for name in ("API_KEY", "VAPI_WEBHOOK_SECRET") if not os.getenv(name)
