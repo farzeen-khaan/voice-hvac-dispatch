@@ -1,0 +1,19 @@
+[project]
+name = "voice-hvac-dispatch"
+version = "0.1.0"
+description = "AI phone agent backend for HVAC companies: emergency triage, customer records and service-job booking."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+# FastAPI's Depends() in argument defaults is the framework's intended pattern
+# SIM905: a split string reads better than a 51-item list literal for US_STATES
+ignore = ["B008", "SIM905"]
