@@ -6,7 +6,7 @@ An AI phone receptionist for an HVAC company. A homeowner calls about a broken f
 
 The demo company is **Northwind Heating & Air** (fictional), serving real Austin, TX ZIP codes.
 
-> **Status:** backend, triage, scheduling and the voice-tool webhook are done and tested. Deployment and the transcript evaluation harness are next; see [Roadmap](#roadmap).
+> **Status:** backend, triage, scheduling, the voice-tool webhook and production hardening are done and tested on SQLite and Postgres. A public deployment and the transcript evaluation harness are next; see [Roadmap](#roadmap).
 
 ## The core idea: the LLM collects facts, the server makes decisions
 
@@ -35,7 +35,7 @@ The highest rule that fires wins, and every rule that fired is recorded.
 ### Scheduling
 
 - 3 technicians, Monday to Saturday, 2-hour arrival windows from 8am to 6pm (Austin time).
-- A window holds as many jobs as there are technicians. Capacity is re-checked at the moment of booking, so two callers can't both take the last spot.
+- A window holds as many jobs as there are technicians. On Postgres, bookings for the same window are serialised with a transaction-scoped advisory lock and capacity is re-counted inside it, so two callers can't both take the last spot. A CI test races six bookings for one remaining spot and fails if the lock is removed.
 - Cancelling a job frees its spot.
 - Company, ZIP codes, hours and technician count all live in [`app/config.py`](app/config.py).
 
@@ -111,14 +111,31 @@ uvicorn app.main:app --reload
 Then open http://localhost:8000/docs.
 
 ```bash
-pytest          # 89 tests: triage, scheduling, booking capacity, voice tool flows
-ruff check .    # lint
+pytest                                     # SQLite, no setup
+TEST_DATABASE_URL=postgresql://... pytest  # same suite on Postgres, plus the booking race test
+ruff check .
 ```
+
+CI runs the suite on SQLite (Python 3.11, 3.12) and on Postgres 16, then builds the Docker image and smoke-tests it.
+
+### Configuration
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./hvac.db` | Any SQLAlchemy URL. |
-| `VAPI_WEBHOOK_SECRET` | unset | When set, `/voice/tools` requires it in the `x-vapi-secret` header or as a Bearer token. Always set it in deployment. |
+| `DATABASE_URL` | `sqlite:///./hvac.db` | Any SQLAlchemy URL. `postgres://` and `postgresql://` URLs from hosting platforms are accepted as-is. |
+| `API_KEY` | unset | When set, every REST route needs it in the `X-API-Key` header. `/health` and `/voice/*` are exempt. |
+| `VAPI_WEBHOOK_SECRET` | unset | When set, `/voice/tools` needs it in the `x-vapi-secret` header or as a Bearer token. |
+| `APP_ENV` | `development` | `production` (the Docker image default) refuses to start without `API_KEY`, `VAPI_WEBHOOK_SECRET` and a Postgres `DATABASE_URL`. |
+
+## Deploy
+
+The included `Dockerfile` runs anywhere that runs containers and reads `PORT` from the host. For example, on Railway:
+
+1. Create a project from this GitHub repo; Railway builds the Dockerfile automatically.
+2. Add a PostgreSQL service and set the app's `DATABASE_URL` to reference it.
+3. Set `API_KEY` and `VAPI_WEBHOOK_SECRET` to long random values.
+4. Generate a public domain and set the health check path to `/health`.
+5. Run `python scripts/build_assistant.py https://<your-domain>`, import `vapi/assistant.json` into Vapi, and set the tool server secret to `VAPI_WEBHOOK_SECRET`.
 
 ## Roadmap
 
@@ -126,5 +143,6 @@ ruff check .    # lint
 - [x] Service-area check by ZIP code
 - [x] Technician-capacity arrival windows, tied to urgency
 - [x] Voice-tool webhook with read-back confirmation, generated assistant config
-- [ ] Postgres, API-key auth for the REST API, public deployment, live phone number
+- [x] Postgres with race-safe booking, API-key auth, production config guard, Docker image
+- [ ] Public deployment and live phone number
 - [ ] Evaluation harness that scores call transcripts (correct triage, safety script read, confirmation before save)

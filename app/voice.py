@@ -8,7 +8,6 @@ Vapi contract: always answer HTTP 200 with {"results": [{"toolCallId", "result" 
 where result/error are plain strings.
 """
 
-import hmac
 import inspect
 import json
 import os
@@ -27,6 +26,7 @@ from app.enums import JobStatus, Urgency
 from app.models import Customer, ServiceJob
 from app.scheduling import in_service_area
 from app.schemas import BookingRequest, CustomerCreate, CustomerUpdate, JobCreate
+from app.security import secret_matches
 from app.validators import normalize_phone, normalize_zip
 
 router = APIRouter(prefix="/voice", tags=["voice"])
@@ -48,9 +48,9 @@ def verify_secret(
 ) -> None:
     secret = os.getenv("VAPI_WEBHOOK_SECRET")
     if not secret:
-        return  # local development; required in deployment (see README)
+        return  # local development; check_production_config requires it in production
     supplied = x_vapi_secret or (authorization or "").removeprefix("Bearer ").strip()
-    if not hmac.compare_digest(supplied.encode(), secret.encode()):
+    if not secret_matches(supplied, secret):
         raise HTTPException(401, "invalid webhook secret")
 
 

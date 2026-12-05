@@ -6,11 +6,13 @@ from fastapi import FastAPI
 
 from app.api import router
 from app.db import Base, engine
+from app.security import check_production_config
 from app.voice import router as voice_router
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    check_production_config()
     Base.metadata.create_all(engine)
     yield
 

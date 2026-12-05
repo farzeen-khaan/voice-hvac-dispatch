@@ -4,7 +4,7 @@ these functions, so a rule enforced here cannot be bypassed by either client.
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app import config
@@ -118,6 +118,20 @@ def _booked_count(db: Session, window: Window) -> int:
     )
 
 
+def _lock_window(db: Session, window: Window) -> None:
+    """Hold a per-window lock until this transaction commits or rolls back.
+
+    Postgres: a transaction-scoped advisory lock keyed on the window, e.g. 2026120810
+    for 8 Dec 2026 at 10am. A second booking for the same window waits here, then
+    sees the first booking when it counts. SQLite already serialises writers, so
+    there's nothing to do.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    key = int(window.day.strftime("%Y%m%d")) * 100 + window.start_hour
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+
+
 def available_windows(db: Session, job_id: str, now: datetime) -> list[Window]:
     """Windows this job may be booked into right now, with free capacity."""
     job = get_job(db, job_id)
@@ -136,7 +150,9 @@ def book_window(db: Session, job_id: str, day: date, start_hour: int, now: datet
     window = Window(day, start_hour)
     if window not in candidate_windows(job.urgency, now):
         raise InvalidRequest(f"{window.label} is not available for {job.urgency.value} jobs")
-    # Re-count at save time so two callers can't both take the last spot.
+    # Two callers can race for the last spot. Serialise bookings per window, then
+    # re-count before writing.
+    _lock_window(db, window)
     if _booked_count(db, window) >= config.TECHNICIANS:
         raise Conflict(f"{window.label} is fully booked")
 

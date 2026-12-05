@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 
 import pytest
@@ -8,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.clock import get_now
 from app.config import TIMEZONE
-from app.db import Base, get_session
+from app.db import Base, get_session, make_engine
 from app.main import app
 
 # Tuesday 8 December 2026, 9:30am in Austin. Tests can move it via the `clock` fixture.
@@ -25,15 +26,35 @@ def clock():
     return Clock()
 
 
+# Tests run on in-memory SQLite by default. Set TEST_DATABASE_URL to run the same suite
+# on Postgres (CI does both).
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+
 @pytest.fixture
-def client(clock):
-    # Fresh in-memory database per test; StaticPool keeps one connection so all
-    # sessions in the test see the same data.
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    TestSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+def engine():
+    if TEST_DATABASE_URL:
+        eng = make_engine(TEST_DATABASE_URL)
+        Base.metadata.drop_all(eng)
+    else:
+        # StaticPool keeps one connection so every session sees the same in-memory DB.
+        eng = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        )
+    Base.metadata.create_all(eng)
+    yield eng
+    Base.metadata.drop_all(eng)
+    eng.dispose()
+
+
+@pytest.fixture
+def session_factory(engine):
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+@pytest.fixture
+def client(clock, session_factory):
+    TestSession = session_factory
 
     def override():
         session = TestSession()

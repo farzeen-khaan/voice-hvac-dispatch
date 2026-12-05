@@ -21,9 +21,11 @@ from app.schemas import (
     ServiceAreaOut,
     WindowOut,
 )
+from app.security import require_api_key
 from app.validators import normalize_phone, normalize_zip
 
-router = APIRouter()
+# Every REST route requires the API key; /health and /voice/* are mounted separately.
+router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
 _DOMAIN_ERRORS = (services.NotFound, services.Conflict, services.InvalidRequest)
