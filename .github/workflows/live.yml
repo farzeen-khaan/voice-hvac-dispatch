@@ -1,0 +1,42 @@
+name: Live
+
+# After every successful production deploy (Vercel reports deployments to GitHub),
+# smoke-test the live service, then sync the Vapi assistant to the code. Also runs on
+# demand from the Actions tab.
+on:
+  deployment_status:
+  workflow_dispatch:
+
+jobs:
+  smoke-test:
+    if: >-
+      vars.APP_URL != '' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.deployment_status.state == 'success' &&
+       github.event.deployment.environment == 'Production'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/smoke_live.py
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          VAPI_WEBHOOK_SECRET: ${{ secrets.VAPI_WEBHOOK_SECRET }}
+
+  sync-assistant:
+    needs: smoke-test
+    if: vars.VAPI_CREDENTIAL_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python scripts/sync_vapi.py
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          VAPI_API_KEY: ${{ secrets.VAPI_API_KEY }}
+          VAPI_CREDENTIAL_ID: ${{ vars.VAPI_CREDENTIAL_ID }}
