@@ -172,7 +172,7 @@ CI runs the suite on SQLite (Python 3.11, 3.12) and on Postgres 16, then builds 
 4. In Vapi, create a **Bearer Token** custom credential whose token is `VAPI_WEBHOOK_SECRET`.
 5. In GitHub, set repository variables `APP_URL` and `VAPI_CREDENTIAL_ID`, and secrets `VAPI_WEBHOOK_SECRET` and `VAPI_API_KEY` (a private Vapi key).
 
-From then on, every successful production deploy triggers the [Live workflow](.github/workflows/live.yml): it smoke-tests the live service read-only ([`scripts/smoke_live.py`](scripts/smoke_live.py): health, both auth guards, a database read) and then creates or updates the Vapi assistant from the code ([`scripts/sync_vapi.py`](scripts/sync_vapi.py)). The assistant is never edited by hand, so prompt and tool changes ship with a normal push.
+From then on, every push to `main` runs the [Live workflow](.github/workflows/live.yml): it waits until `/health` reports the pushed commit as the deployed version, smoke-tests the live service read-only ([`scripts/smoke_live.py`](scripts/smoke_live.py): health, both auth guards, a database read) and then creates or updates the Vapi assistant from the code ([`scripts/sync_vapi.py`](scripts/sync_vapi.py)). The assistant is never edited by hand, so prompt and tool changes ship with a normal push.
 
 Both services scale to zero on the free tier, so the first call after a quiet period pays a cold start of roughly a second or two. Warm calls follow the table above.
 

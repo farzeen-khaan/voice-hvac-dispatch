@@ -34,3 +34,10 @@ def test_smoke_script_is_read_only():
     source = Path("scripts/smoke_live.py").read_text()
     for write_tool in ("save_customer", "create_service_request", "book_window"):
         assert write_tool not in source
+
+
+def test_scripts_identify_themselves_to_cloudflare_fronted_apis():
+    from pathlib import Path
+
+    for script in ("scripts/sync_vapi.py", "scripts/smoke_live.py"):
+        assert '"User-Agent"' in Path(script).read_text(), script

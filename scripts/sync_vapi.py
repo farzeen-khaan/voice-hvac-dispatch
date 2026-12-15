@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.build_assistant import build  # noqa: E402
 
 API = "https://api.vapi.ai"
+# Cloudflare in front of the Vapi API rejects Python's default "Python-urllib" agent
+# (403, error code 1010), so identify the client explicitly.
+USER_AGENT = "voice-hvac-dispatch-sync/1.0"
 
 
 def assistant_payload(app_url: str, credential_id: str) -> dict:
@@ -44,7 +47,11 @@ def _request(method: str, path: str, key: str, body: dict | None = None):
         API + path,
         method=method,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:

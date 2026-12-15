@@ -1,19 +1,22 @@
 name: Live
 
-# After every successful production deploy (Vercel reports deployments to GitHub),
-# smoke-test the live service, then sync the Vapi assistant to the code. Also runs on
-# demand from the Actions tab.
+# On every push to main: wait until the host is serving that exact commit (its /health
+# reports the deployed version), smoke-test it, then sync the Vapi assistant to the
+# code. Also runs on demand from the Actions tab (no waiting).
 on:
-  deployment_status:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: live
+  cancel-in-progress: true  # a newer push supersedes an older one still waiting
 
 jobs:
   smoke-test:
-    if: >-
-      vars.APP_URL != '' && (github.event_name == 'workflow_dispatch' ||
-      (github.event.deployment_status.state == 'success' &&
-       github.event.deployment.environment == 'Production'))
+    if: vars.APP_URL != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,6 +26,7 @@ jobs:
         env:
           APP_URL: ${{ vars.APP_URL }}
           VAPI_WEBHOOK_SECRET: ${{ secrets.VAPI_WEBHOOK_SECRET }}
+          EXPECT_VERSION: ${{ github.event_name == 'push' && github.sha || '' }}
 
   sync-assistant:
     needs: smoke-test

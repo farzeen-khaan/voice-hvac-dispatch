@@ -1,5 +1,6 @@
 """FastAPI application entry point: `uvicorn app.main:app`."""
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -53,4 +54,7 @@ async def log_requests(request: Request, call_next):
 
 @app.get("/health", tags=["meta"])
 def health():
-    return {"status": "ok"}
+    # The deployed commit, so a deploy pipeline can wait until a push is actually live.
+    # Vercel sets VERCEL_GIT_COMMIT_SHA; elsewhere set APP_VERSION, or it reads "dev".
+    version = os.getenv("VERCEL_GIT_COMMIT_SHA") or os.getenv("APP_VERSION") or "dev"
+    return {"status": "ok", "version": version[:7]}

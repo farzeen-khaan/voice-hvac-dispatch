@@ -3,8 +3,10 @@ from tests.conftest import VALID_CUSTOMER
 # ---- customers ----------------------------------------------------------------
 
 
-def test_health(client):
-    assert client.get("/health").json() == {"status": "ok"}
+def test_health(client, monkeypatch):
+    assert client.get("/health").json() == {"status": "ok", "version": "dev"}
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_SHA", "abc1234def5678")
+    assert client.get("/health").json() == {"status": "ok", "version": "abc1234"}
 
 
 def test_create_customer_normalises_fields(customer):

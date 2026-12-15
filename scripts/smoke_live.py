@@ -19,7 +19,11 @@ def _call(url: str, body: dict | None = None, headers: dict | None = None):
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Content-Type": "application/json", **(headers or {})},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "voice-hvac-dispatch-smoke/1.0",
+            **(headers or {}),
+        },
     )
     started = time.perf_counter()
     try:
@@ -47,12 +51,29 @@ def _tool(base: str, secret: str, name: str, args: dict) -> tuple[dict, float]:
     return json.loads(entry["result"]), ms
 
 
+def wait_for_version(base: str, expected: str, timeout_s: int = 600) -> None:
+    """Block until the live service reports the expected commit (the push is deployed)."""
+    deadline = time.monotonic() + timeout_s
+    seen = None
+    while time.monotonic() < deadline:
+        status, raw, _ = _call(f"{base}/health")
+        if status == 200:
+            seen = json.loads(raw).get("version")
+            if seen == expected:
+                print(f"ok  live version is {expected}")
+                return
+        time.sleep(15)
+    raise AssertionError(f"live version still {seen!r} after {timeout_s}s, expected {expected!r}")
+
+
 def main() -> None:
     base = os.environ["APP_URL"].rstrip("/")
     secret = os.environ["VAPI_WEBHOOK_SECRET"]
+    if expected := os.getenv("EXPECT_VERSION"):
+        wait_for_version(base, expected[:7])
 
     status, raw, ms = _call(f"{base}/health")
-    assert status == 200 and json.loads(raw) == {"status": "ok"}, f"health: {status} {raw!r}"
+    assert status == 200 and json.loads(raw)["status"] == "ok", f"health: {status} {raw!r}"
     print(f"ok  health                      {ms:6.0f} ms (first request may include a cold start)")
 
     status, _, _ = _call(f"{base}/customers")
