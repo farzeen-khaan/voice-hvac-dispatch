@@ -12,14 +12,17 @@ concurrency:
   group: live
   cancel-in-progress: true  # a newer push supersedes an older one still waiting
 
+permissions:
+  contents: read
+
 jobs:
   smoke-test:
     if: vars.APP_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: python scripts/smoke_live.py
@@ -33,8 +36,8 @@ jobs:
     if: vars.VAPI_CREDENTIAL_ID != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip

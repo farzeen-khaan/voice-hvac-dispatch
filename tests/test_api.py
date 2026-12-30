@@ -9,6 +9,12 @@ def test_health(client, monkeypatch):
     assert client.get("/health").json() == {"status": "ok", "version": "abc1234"}
 
 
+def test_home_page_leads_to_the_docs(client):
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/docs"
+    assert client.get("/docs").status_code == 200
+
+
 def test_create_customer_normalises_fields(customer):
     assert customer["phone"] == "5125550199"
     assert customer["state"] == "TX"
