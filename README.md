@@ -193,3 +193,7 @@ The `Dockerfile` migrates and then starts uvicorn on `$PORT`, so it runs on Rail
 - [x] Public deployment, live smoke tests and assistant sync on every push
 - [ ] Public phone number
 - [ ] Evaluation harness that scores call transcripts (correct triage, safety script read, confirmation before save)
+
+## Licence
+
+[MIT](LICENSE)
