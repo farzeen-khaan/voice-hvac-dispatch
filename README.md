@@ -6,7 +6,9 @@ An AI phone receptionist for an HVAC company. A homeowner calls about a broken f
 
 The demo company is **Northwind Heating & Air** (fictional), serving real Austin, TX ZIP codes.
 
-> **Status:** backend, triage, scheduling, the voice-tool webhook and production hardening are done, benchmarked and tested on SQLite and Postgres. Public deployment and the transcript evaluation harness are next; see [Roadmap](#roadmap).
+**Live API:** https://voice-hvac-dispatch.vercel.app/docs · **Health:** https://voice-hvac-dispatch.vercel.app/health
+
+> **Status:** the backend is deployed on Vercel and Neon, and tested on SQLite and Postgres. Every push to `main` is smoke-tested live. The REST routes that hold customer data need an API key. A public phone number and the transcript evaluation harness are next; see [Roadmap](#roadmap).
 
 ## The core idea: the LLM collects facts, the server makes decisions
 
@@ -94,7 +96,7 @@ This writes [`vapi/assistant.json`](vapi/assistant.json) for import into Vapi. T
 | PATCH | `/jobs/{id}/status` | `dispatched → completed`, or `cancelled`. Illegal moves return `409`. |
 | GET | `/service-area/{zip}` | Is this ZIP served? |
 | POST | `/voice/tools` | Voice-tool webhook. |
-| GET | `/health` | Liveness check. |
+| GET | `/health` | Liveness check, with the deployed commit. |
 
 Interactive docs at `/docs` once running.
 
@@ -188,5 +190,6 @@ The `Dockerfile` migrates and then starts uvicorn on `$PORT`, so it runs on Rail
 - [x] Voice-tool webhook with read-back confirmation, generated assistant config
 - [x] Postgres with race-safe booking, API-key auth, production config guard, Docker image
 - [x] Query budgets, idempotent tool calls, statement timeouts, migrations, structured logs, benchmark
-- [ ] Public deployment and live phone number
+- [x] Public deployment, live smoke tests and assistant sync on every push
+- [ ] Public phone number
 - [ ] Evaluation harness that scores call transcripts (correct triage, safety script read, confirmation before save)

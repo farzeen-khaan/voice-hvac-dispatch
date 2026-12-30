@@ -4,6 +4,7 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
 
 from app.api import router
 from app.db import Base, engine
@@ -50,6 +51,12 @@ async def log_requests(request: Request, call_next):
     )
     response.headers["Server-Timing"] = f"app;dur={span.ms}"
     return response
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    """The API has no page of its own, so visitors land on the interactive docs."""
+    return RedirectResponse("/docs")
 
 
 @app.get("/health", tags=["meta"])

@@ -1,4 +1,4 @@
-"""Business rules. Both the REST API and (from Phase 2) the voice-tool webhook call
+"""Business rules. Both the REST API and the voice-tool webhook call
 these functions, so a rule enforced here cannot be bypassed by either client.
 """
 
