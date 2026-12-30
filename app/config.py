@@ -24,5 +24,5 @@ WINDOW_HOURS = 2
 WINDOW_STARTS = (8, 10, 12, 14, 16)  # 8-10am ... 4-6pm, local time
 WORKDAYS = frozenset({0, 1, 2, 3, 4, 5})  # Monday=0 ... Saturday=5; closed Sunday
 
-URGENT_HORIZON_DAYS = 1  # urgent: today or tomorrow
+URGENT_HORIZON_DAYS = 1  # urgent: the next working day with open windows, and one more
 ROUTINE_HORIZON_DAYS = 14  # routine: tomorrow up to 14 days out

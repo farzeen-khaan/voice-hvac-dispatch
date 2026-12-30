@@ -18,7 +18,7 @@ On a phone call, an LLM is good at conversation and bad at being consistent. So 
 - **Urgency drives what happens next.** Emergencies are dispatched at once and never put in the booking queue. Urgent jobs are offered only today and the next working day. Routine work is booked from tomorrow onward.
 - **Every decision is explained.** Each job stores its triage reasons, e.g. `["system down (no_heat)", "indoor temperature 52F is a cold risk"]`.
 - **Hazards come with a safety script.** Gas smell, CO alarm and burning smell return `safety_instructions` the agent reads word for word.
-- **Nothing is saved without a read-back.** Write tools refuse to run until the agent has read the details back and the caller said yes.
+- **Customer and job details are never saved without a read-back.** `save_customer` and `create_service_request` refuse to run until the agent has read the details back and the caller said yes.
 - **Speech-to-text noise is normalised server-side.** `"+1 (512) 555-0199"` and `"512.555.0199"` are the same caller; `"tx"` becomes `TX`. Bad values come back as `"Please re-ask the caller for: zip_code: ZIP code must be 5 digits"`, so the agent re-asks one field instead of restarting.
 
 ### Triage rules
